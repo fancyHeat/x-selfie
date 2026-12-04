@@ -2,11 +2,13 @@
 // When the user picks a clip, the File is posted to the X page, which closes
 // the popup and puts the clip in the composer.
 //
-// The full camera frame (plus the mic) is recorded uncropped, so the aspect
-// ratio can still be changed after recording. The preview shows the chosen
-// crop. Add to post re-encodes the clip at that crop, unless the camera frame
-// is already that shape. Webcams are landscape, so square and vertical are
-// center crops.
+// Each take is recorded twice at once: the full camera frame (plus the mic),
+// uncropped, so the aspect ratio can still be changed after recording; and a
+// live crop at the aspect ratio chosen when recording started. Add to post
+// sends the live crop straight away if that aspect ratio is still chosen.
+// Otherwise it re-encodes the full frame at the new crop, unless the camera
+// frame is already that shape. Webcams are landscape, so square and vertical
+// are center crops.
 
 const PARENT_ORIGIN = "https://x.com";
 // X accepts MP4 (H.264 + AAC), up to 140 seconds for most accounts.
@@ -37,6 +39,12 @@ if (theme) document.documentElement.dataset.theme = theme;
 const settings = { aspect: "landscape", cameraId: "", micId: "" };
 
 let stream, recorder, chunks = [], clip, tick, limit, audioContext, meterSource, mimeType;
+// The take in progress: { full, crop }, where crop is the live crop's
+// { aspect, canvas, c, recorder, parts, usable }, or null if none is recorded.
+let take = null;
+// The finished take's live crop, { aspect, blob }, or null if there isn't a
+// usable one.
+let liveClip = null;
 // The last clip prepared by Add to post, so a second click doesn't crop again.
 let prepared = null;
 // Seconds recorded, for export progress if the clip doesn't report a duration.
@@ -167,8 +175,18 @@ function draw() {
     el.preview.height = h;
   }
   drawCover(ctx, el.source, w, h);
+  // The live crop has its own canvas, fixed at the take's aspect ratio, so
+  // changing the aspect ratio mid-take only changes the preview.
+  const crop = take?.crop;
+  if (crop?.recorder.state === "recording") drawCover(crop.c, el.source, crop.canvas.width, crop.canvas.height);
   requestAnimationFrame(draw);
 }
+
+// Animation frames stop while the X tab is in the background, so a live crop
+// would freeze. Mark it unusable; Add to post then crops the full frame.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && take?.crop) take.crop.usable = false;
+});
 
 // Can be changed at any time, even after recording: the playback is cropped
 // to match with CSS, and Add to post crops the clip for real.
@@ -198,23 +216,31 @@ function startRecording() {
   // failure leaves any take already in progress running.
   const parts = [];
   const started = Date.now();
-  let next;
+  const next = { full: null, crop: null };
   try {
-    next = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
-    next.ondataavailable = (e) => e.data.size && parts.push(e.data);
-    next.onerror = (e) => setStatus(`Recording failed: ${e.error?.message ?? "unknown error"}`, { error: true });
-    next.onstop = () => {
-      clipSeconds = (Date.now() - started) / 1000;
-      send({ type: "state", recording: false });
-      showClip();
-    };
-    next.start(1000);
+    next.full = createRecorder(new MediaStream(stream.getTracks()), 8_000_000, parts);
+    next.full.onerror = (e) => setStatus(`Recording failed: ${e.error?.message ?? "unknown error"}`, { error: true });
+    // The crop is a convenience: if it can't start, record without it.
+    try {
+      next.crop = startLiveCrop();
+    } catch {}
+    next.full.start(1000);
   } catch (err) {
+    stopTake(next);
     setStatus(`Couldn't start recording: ${err.message}`, { error: true });
     return false;
   }
+  Promise.all([next.full.stopped, next.crop?.recorder.stopped]).then(() => {
+    if (take !== next) return; // Thrown away by Restart.
+    clipSeconds = (Date.now() - started) / 1000;
+    const crop = next.crop;
+    liveClip = crop?.usable ? { aspect: crop.aspect, blob: new Blob(crop.parts, { type: "video/mp4" }) } : null;
+    send({ type: "state", recording: false });
+    showClip();
+  });
   chunks = parts;
-  recorder = next;
+  recorder = next.full;
+  take = next;
   send({ type: "state", recording: true });
 
   clearInterval(tick);
@@ -238,21 +264,54 @@ function startRecording() {
   return true;
 }
 
+function createRecorder(mediaStream, videoBitsPerSecond, parts) {
+  const rec = new MediaRecorder(mediaStream, { mimeType, videoBitsPerSecond });
+  rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+  rec.stopped = new Promise((resolve) => rec.addEventListener("stop", resolve, { once: true }));
+  return rec;
+}
+
+// Starts recording the chosen crop live from its own canvas, with the mic.
+// Returns null when there's nothing to crop (the camera is already that
+// shape, so the full frame is sent as is).
+function startLiveCrop() {
+  const [w, h] = SIZES[settings.aspect];
+  const v = el.source;
+  if (v.videoWidth && Math.abs(v.videoWidth / v.videoHeight - w / h) < 0.01) return null;
+  const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h });
+  const c = canvas.getContext("2d");
+  drawCover(c, v, w, h);
+  const output = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...stream.getAudioTracks()]);
+  const parts = [];
+  const rec = createRecorder(output, 5_000_000, parts);
+  // If it fails mid-take, Add to post crops the full frame instead.
+  const crop = { aspect: settings.aspect, canvas, c, recorder: rec, parts, usable: !document.hidden };
+  rec.onerror = () => (crop.usable = false);
+  // Stop only the canvas track; the mic belongs to the camera stream.
+  rec.stopped.then(() => output.getVideoTracks().forEach((track) => track.stop()));
+  rec.start(1000);
+  return crop;
+}
+
+function stopTake(t) {
+  for (const rec of [t?.full, t?.crop?.recorder]) if (rec && rec.state !== "inactive") rec.stop();
+}
+
 function stopRecording() {
   clearInterval(tick);
   clearTimeout(limit);
-  if (recorder && recorder.state !== "inactive") recorder.stop();
+  stopTake(take);
 }
 
-// Throws the take away and starts a new one at once. The new recorder starts
-// before the old one stops, so there's no gap, and if it can't start the old
-// take keeps going.
+// Throws the take away and starts a new one at once. The new recorders start
+// before the old ones stop, so there's no gap, and if they can't start the
+// old take keeps going.
 function restartRecording() {
-  const old = recorder;
-  if (!old || old.state === "inactive") return;
+  const old = take;
+  if (!old || old.full.state === "inactive") return;
   if (!startRecording()) return;
-  old.ondataavailable = old.onstop = old.onerror = null;
-  old.stop();
+  old.full.onerror = null;
+  stopTake(old);
 }
 
 function showClip() {
@@ -270,6 +329,7 @@ function showClip() {
 function retake() {
   URL.revokeObjectURL(el.playback.src);
   clip = null;
+  liveClip = null;
   prepared = null;
   el.playback.hidden = true;
   el.playback.removeAttribute("src");
@@ -385,6 +445,16 @@ async function useClip() {
     send({ type: "clip", file: prepared.file });
     return;
   }
+  const toFile = (blob) => {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+    return new File([blob], `selfie-${stamp}.mp4`, { type: "video/mp4" });
+  };
+  // Still the aspect ratio it was recorded at: the live crop is ready.
+  if (liveClip?.aspect === settings.aspect) {
+    prepared = { aspect: settings.aspect, file: toFile(liveClip.blob) };
+    send({ type: "clip", file: prepared.file });
+    return;
+  }
   const job = (exporting = new AbortController());
   setExporting(true);
   let file;
@@ -394,8 +464,7 @@ async function useClip() {
       (p) => setStatus(`Cropping to ${el.aspects.find((b) => b.dataset.aspect === settings.aspect).textContent.trim()}… ${Math.round(p * 100)}%`),
       job.signal,
     );
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
-    file = new File([cropped], `selfie-${stamp}.mp4`, { type: "video/mp4" });
+    file = toFile(cropped);
     prepared = { aspect: settings.aspect, file };
     setStatus("");
   } catch (err) {

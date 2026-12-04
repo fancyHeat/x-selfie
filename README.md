@@ -56,14 +56,14 @@ Press **Escape** or **×** to close the recorder without adding anything. Escape
 
 Clips stop at 140 seconds, X's video limit for most accounts.
 
-If the clip needs cropping (square, vertical, or landscape from a camera that isn't 16:9), **Add to post** takes about as long as the clip itself while it crops. Keep the tab open; it pauses if you switch away and carries on when you come back.
+If you keep the aspect ratio you recorded at, **Add to post** is instant. If you switch to another one after recording, and it needs cropping (square, vertical, or landscape from a camera that isn't 16:9), **Add to post** takes about as long as the clip itself while it crops. The same happens if you switched away from the tab while recording. Keep the tab open; cropping pauses if you switch away and carries on when you come back.
 
 ## How it works
 
 - **Camera button:** [`compose.js`](extension/compose.js) is a content script on `x.com`. It copies X's own GIF toolbar button, so it matches X's size, spacing and theme, then swaps in a camera icon. A `MutationObserver` adds it back whenever X re-renders a composer.
 - **Popup:** a full-page overlay holds an iframe of [`recorder.html`](extension/recorder.html), an extension page. The iframe gets `allow="camera; microphone; autoplay"`, which X permits because it sends no `Permissions-Policy` header. The recorder follows X's light or dark theme.
-- **Recording:** [`recorder.js`](extension/recorder.js) records the full camera frame and the mic with `MediaRecorder` as MP4 (H.264 + AAC), which X accepts, so the aspect ratio can still change afterwards. The live preview is a canvas cropped to the chosen aspect ratio, and playback is cropped to match with CSS. Webcams are landscape, so square and vertical are centre crops of a 1080p feed. The preview is mirrored; the recording isn't.
-- **Cropping:** on **Add to post**, if the clip isn't already the chosen shape, it plays through a canvas cropped to that shape and records it again, with the clip's own sound routed through Web Audio.
+- **Recording:** [`recorder.js`](extension/recorder.js) records each take twice at once with `MediaRecorder` as MP4 (H.264 + AAC), which X accepts: the full camera frame and the mic, so the aspect ratio can still change afterwards, and a live crop at the aspect ratio chosen when recording started, drawn on its own canvas, so **Add to post** can send it without re-encoding. The live preview is a canvas cropped to the chosen aspect ratio, and playback is cropped to match with CSS. Webcams are landscape, so square and vertical are centre crops of a 1080p feed. The preview is mirrored; the recording isn't.
+- **Cropping:** on **Add to post**, if the aspect ratio changed since recording (or the live crop froze because the tab was in the background) and the clip isn't already the chosen shape, it plays through a canvas cropped to that shape and records it again, with the clip's own sound routed through Web Audio.
 - **Into the composer:** **Add to post** sends the `File` to the X page with `postMessage`, and the page checks it came from the popup. The content script sets the file on X's own media input in the composer you started from and fires `change`. X then uploads it with your normal login.
 
 ### X page hooks

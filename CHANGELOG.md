@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Change the aspect ratio after recording. The full camera frame is recorded, playback shows the chosen crop, and **Add to post** crops the clip to it.
 - **Restart** button while recording: throws the take away and starts recording again straight away.
+- Each take is also recorded live at the aspect ratio you picked, so **Add to post** is instant unless you change the aspect ratio afterwards. The full camera frame is still recorded alongside for re-cropping.
 
 ### Changed
 
