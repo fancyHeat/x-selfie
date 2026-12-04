@@ -185,7 +185,7 @@ function draw() {
 // Animation frames stop while the X tab is in the background, so a live crop
 // would freeze. Mark it unusable; Add to post then crops the full frame.
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && take?.crop) take.crop.usable = false;
+  if (document.hidden && take?.crop?.recorder.state === "recording") take.crop.usable = false;
 });
 
 // Can be changed at any time, even after recording: the playback is cropped
@@ -230,9 +230,19 @@ function startRecording() {
     setStatus(`Couldn't start recording: ${err.message}`, { error: true });
     return false;
   }
+  // The full frame ending ends the take, even if it stopped on its own after
+  // an error, so the live crop never carries on alone.
+  let seconds = 0;
+  next.full.stopped.then(() => {
+    seconds = (Date.now() - started) / 1000;
+    if (take !== next) return;
+    clearInterval(tick);
+    clearTimeout(limit);
+    stopTake(next);
+  });
   Promise.all([next.full.stopped, next.crop?.recorder.stopped]).then(() => {
     if (take !== next) return; // Thrown away by Restart.
-    clipSeconds = (Date.now() - started) / 1000;
+    clipSeconds = seconds;
     const crop = next.crop;
     liveClip = crop?.usable ? { aspect: crop.aspect, blob: new Blob(crop.parts, { type: "video/mp4" }) } : null;
     send({ type: "state", recording: false });
