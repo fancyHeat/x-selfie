@@ -23,7 +23,7 @@ X Selfie adds a camera button to every post composer on [x.com](https://x.com). 
 
 - **Camera button in every composer:** the home timeline, replies, quotes and the compose window. It matches X's own icons and theme.
 - **Records in place:** the recorder opens over the X page, with X blurred behind it.
-- **Three aspect ratios:** landscape 16:9, square 1:1 or vertical 9:16.
+- **Three aspect ratios:** landscape 16:9, square 1:1 or vertical 9:16. You can change it after recording too.
 - **Pick your camera and microphone,** with a live level meter so you can check your mic is working.
 - **Retake as often as you like.** Nothing leaves your browser until you click **Add to post**.
 - **Uses your normal X login.** The video goes in through X's own upload, exactly as if you'd picked a file. No developer account or API access needed.
@@ -48,18 +48,21 @@ It works in Chrome 126 or newer, and in other Chromium browsers that support rec
 1. On [x.com](https://x.com), click the **camera** at the start of a post composer's toolbar. You can also click the X Selfie icon in Chrome's toolbar.
 2. Allow camera and microphone access the first time Chrome asks.
 3. Pick an aspect ratio, camera and microphone, then click **Record**.
-4. Click **Stop**, watch it back, and click **Retake** or **Add to post**.
+4. Click **Stop** and watch it back. You can still switch the aspect ratio. Then click **Retake** or **Add to post**.
 5. Write your caption and click **Post** as usual.
 
 Press **Escape** or **×** to close the recorder without adding anything. Escape does nothing while you're recording.
 
-Clips stop at 140 seconds, X's video limit for most accounts. If you switch tabs while recording, recording pauses until you click **Resume**.
+Clips stop at 140 seconds, X's video limit for most accounts.
+
+If the clip needs cropping (square, vertical, or landscape from a camera that isn't 16:9), **Add to post** takes about as long as the clip itself while it crops. Keep the tab open; it pauses if you switch away and carries on when you come back.
 
 ## How it works
 
 - **Camera button:** [`compose.js`](extension/compose.js) is a content script on `x.com`. It copies X's own GIF toolbar button, so it matches X's size, spacing and theme, then swaps in a camera icon. A `MutationObserver` adds it back whenever X re-renders a composer.
 - **Popup:** a full-page overlay holds an iframe of [`recorder.html`](extension/recorder.html), an extension page. The iframe gets `allow="camera; microphone; autoplay"`, which X permits because it sends no `Permissions-Policy` header. The recorder follows X's light or dark theme.
-- **Recording:** [`recorder.js`](extension/recorder.js) draws the camera onto a canvas cropped to the chosen aspect ratio. Webcams are landscape, so square and vertical are centre crops of a 1080p feed. It records the canvas and the mic with `MediaRecorder` as MP4 (H.264 + AAC), which X accepts. The preview is mirrored; the recording isn't.
+- **Recording:** [`recorder.js`](extension/recorder.js) records the full camera frame and the mic with `MediaRecorder` as MP4 (H.264 + AAC), which X accepts, so the aspect ratio can still change afterwards. The live preview is a canvas cropped to the chosen aspect ratio, and playback is cropped to match with CSS. Webcams are landscape, so square and vertical are centre crops of a 1080p feed. The preview is mirrored; the recording isn't.
+- **Cropping:** on **Add to post**, if the clip isn't already the chosen shape, it plays through a canvas cropped to that shape and records it again, with the clip's own sound routed through Web Audio.
 - **Into the composer:** **Add to post** sends the `File` to the X page with `postMessage`, and the page checks it came from the popup. The content script sets the file on X's own media input in the composer you started from and fires `change`. X then uploads it with your normal login.
 
 ### X page hooks

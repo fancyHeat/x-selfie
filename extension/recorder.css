@@ -22,8 +22,16 @@ h1 { font-size: 20px; margin: 0; }
   position: relative; flex: 1; min-height: 0;
   background: var(--stage); border-radius: 16px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
+  container-type: size;
 }
 .stage canvas, .stage video { max-width: 100%; max-height: 100%; display: block; }
+/* The recording is the full camera frame; show it cropped to the chosen
+   aspect ratio (--ratio, set by recorder.js), as Add to post will crop it. */
+#playback {
+  width: min(100cqw, 100cqh * var(--ratio, 16 / 9));
+  height: min(100cqh, 100cqw / var(--ratio, 16 / 9));
+  object-fit: cover;
+}
 /* Mirror the live preview like a selfie camera; the recording isn't mirrored. */
 #preview { transform: scaleX(-1); }
 #timer {
