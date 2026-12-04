@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-04
+
+First public release.
+
+### Added
+
+- Camera button in every X post composer: the home timeline, replies, quotes and the compose window.
+- Recorder popup over the X page, with the page blurred behind it.
+- Aspect ratios: landscape 16:9 (1280×720), square 1:1 (1080×1080) and vertical 9:16 (720×1280).
+- Camera and microphone pickers, a live microphone level meter, and remembered choices.
+- MP4 (H.264 + AAC) recording up to 140 seconds, with retake.
+- **Add to post** puts the video into the composer you started from. You write the caption and post it yourself.
+- Recording pauses if you switch away from the tab, with a Resume button.
+- Toolbar icon opens the recorder on X, or opens X's composer from any other tab.
+
+[0.1.0]: https://github.com/fancyHeat/x-selfie/releases/tag/v0.1.0

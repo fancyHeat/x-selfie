@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Record a video</title>
+  <link rel="stylesheet" href="recorder.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Record a video</h1>
+      <button id="close" class="icon" aria-label="Close" title="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <div class="stage">
+      <video id="source" muted playsinline hidden></video>
+      <canvas id="preview" aria-label="Camera preview"></canvas>
+      <video id="playback" controls playsinline hidden></video>
+      <div id="timer" hidden>0:00</div>
+    </div>
+
+    <div class="options">
+      <div class="aspects" role="group" aria-label="Aspect ratio">
+        <button class="choice" data-aspect="landscape" aria-pressed="true">
+          <span class="shape" style="width:20px;height:12px" aria-hidden="true"></span>16:9
+        </button>
+        <button class="choice" data-aspect="square" aria-pressed="false">
+          <span class="shape" style="width:15px;height:15px" aria-hidden="true"></span>1:1
+        </button>
+        <button class="choice" data-aspect="vertical" aria-pressed="false">
+          <span class="shape" style="width:12px;height:20px" aria-hidden="true"></span>9:16
+        </button>
+      </div>
+      <label>Camera <select id="camera"></select></label>
+      <label>Microphone
+        <select id="mic"></select>
+        <span class="level" aria-hidden="true"><span id="level"></span></span>
+      </label>
+    </div>
+
+    <div class="controls">
+      <button id="record" disabled>Record</button>
+      <button id="resume" class="secondary" hidden>Resume</button>
+      <button id="stop" hidden>Stop</button>
+      <button id="retake" class="secondary" hidden>Retake</button>
+      <button id="use" hidden>Add to post</button>
+    </div>
+
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module" src="recorder.js"></script>
+</body>
+</html>
