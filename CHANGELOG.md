@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Recording no longer pauses when you switch away from the tab, so the **Resume** button is gone. Cropping on **Add to post** pauses in the background and carries on by itself.
 - A 16:9 camera recorded at 16:9 is sent at the camera's own size (usually 1920×1080) instead of 1280×720.
 
+### Fixed
+
+- In an X tab left open while the extension was updated or reloaded, the camera button threw "Extension context invalidated" and did nothing. It now asks you to refresh the page.
+
 ## [0.1.0] - 2026-12-04
 
 First public release.
