@@ -194,19 +194,31 @@ function startRecording() {
     return;
   }
   // The camera itself, uncropped. A higher bitrate than the final clip, since
-  // a crop re-encodes it.
-  chunks = [];
-  recorder = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  // a crop re-encodes it. Nothing is changed until it has started, so a
+  // failure leaves any take already in progress running.
+  const parts = [];
   const started = Date.now();
-  recorder.onstop = () => {
-    clipSeconds = (Date.now() - started) / 1000;
-    send({ type: "state", recording: false });
-    showClip();
-  };
-  recorder.start(1000);
+  let next;
+  try {
+    next = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
+    next.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    next.onerror = (e) => setStatus(`Recording failed: ${e.error?.message ?? "unknown error"}`, { error: true });
+    next.onstop = () => {
+      clipSeconds = (Date.now() - started) / 1000;
+      send({ type: "state", recording: false });
+      showClip();
+    };
+    next.start(1000);
+  } catch (err) {
+    setStatus(`Couldn't start recording: ${err.message}`, { error: true });
+    return false;
+  }
+  chunks = parts;
+  recorder = next;
   send({ type: "state", recording: true });
 
+  clearInterval(tick);
+  clearTimeout(limit);
   clipSeconds = 0;
   el.timer.hidden = false;
   el.timer.textContent = "0:00";
@@ -223,6 +235,7 @@ function startRecording() {
   el.stop.hidden = false;
   el.restart.hidden = false;
   setStatus("");
+  return true;
 }
 
 function stopRecording() {
@@ -231,13 +244,15 @@ function stopRecording() {
   if (recorder && recorder.state !== "inactive") recorder.stop();
 }
 
-// Throws the take away and starts a new one at once. A second MediaRecorder
-// on the same tracks is fine, so there's no gap waiting for the old one.
+// Throws the take away and starts a new one at once. The new recorder starts
+// before the old one stops, so there's no gap, and if it can't start the old
+// take keeps going.
 function restartRecording() {
-  if (!recorder || recorder.state === "inactive") return;
-  recorder.ondataavailable = recorder.onstop = null;
-  stopRecording();
-  startRecording();
+  const old = recorder;
+  if (!old || old.state === "inactive") return;
+  if (!startRecording()) return;
+  old.ondataavailable = old.onstop = old.onerror = null;
+  old.stop();
 }
 
 function showClip() {
