@@ -108,6 +108,14 @@ function isDark() {
 // composer it was opened for.
 function openRecorder(input = null) {
   if (popup) return;
+  // After the extension is reloaded or updated, Chrome leaves this copy of
+  // the script running in tabs that were already open, cut off from the
+  // extension: chrome.runtime.id is gone and getURL throws "Extension
+  // context invalidated". Only a page refresh loads the new copy.
+  if (!chrome.runtime?.id) {
+    alert("X Selfie was updated. Refresh this page to record a video.");
+    return;
+  }
   targetInput = input;
   recorderBusy = false;
 
