@@ -36,7 +36,9 @@ if (theme) document.documentElement.dataset.theme = theme;
 // Remembered between recordings.
 const settings = { aspect: "landscape", cameraId: "", micId: "" };
 
-let stream, recorder, chunks = [], clip, tick, audioContext, meterSource, mimeType;
+let stream, recorder, chunks = [], clip, tick, limit, audioContext, meterSource, mimeType;
+// The last clip prepared by Add to post, so a second click doesn't crop again.
+let prepared = null;
 // Seconds recorded, for export progress if the clip doesn't report a duration.
 let clipSeconds = 0;
 // An AbortController while Add to post is preparing the clip.
@@ -208,11 +210,13 @@ function startRecording() {
   el.timer.hidden = false;
   el.timer.textContent = "0:00";
   tick = setInterval(() => {
-    clipSeconds = (Date.now() - started) / 1000;
-    const s = Math.floor(clipSeconds);
+    const s = Math.floor((Date.now() - started) / 1000);
     el.timer.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    if (s >= MAX_SECONDS) stopRecording();
   }, 250);
+  // A one-off timeout, which Chrome throttles far less than a repeating
+  // interval in a background tab. Stops just short so X never sees > 140 s.
+  limit = setTimeout(stopRecording, MAX_SECONDS * 1000 - 500);
+  recorder.addEventListener("stop", () => (clipSeconds = (Date.now() - started) / 1000));
 
   setDevicePickersDisabled(true);
   el.record.hidden = true;
@@ -222,6 +226,7 @@ function startRecording() {
 
 function stopRecording() {
   clearInterval(tick);
+  clearTimeout(limit);
   if (recorder && recorder.state !== "inactive") recorder.stop();
 }
 
@@ -239,6 +244,7 @@ function showClip() {
 function retake() {
   URL.revokeObjectURL(el.playback.src);
   clip = null;
+  prepared = null;
   el.playback.hidden = true;
   el.playback.removeAttribute("src");
   el.preview.hidden = false;
@@ -256,22 +262,31 @@ function retake() {
 // unchanged if it is already that shape.
 async function cropClip(blob, aspect, onProgress, signal) {
   const [w, h] = SIZES[aspect];
+  // Rejects on Close, at any point below.
+  const cancelled = new Promise((_, reject) => {
+    const cancel = () => reject(new DOMException("Cancelled", "AbortError"));
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  cancelled.catch(() => {});
   const video = document.createElement("video");
   video.src = URL.createObjectURL(blob);
+  let source, sound;
   try {
-    await new Promise((resolve, reject) => {
+    await Promise.race([cancelled, new Promise((resolve, reject) => {
       video.onloadeddata = resolve;
       video.onerror = () => reject(new Error("couldn't read the recording"));
-    });
+    })]);
     if (Math.abs(video.videoWidth / video.videoHeight - w / h) < 0.01) return blob;
 
     const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h });
     const c = canvas.getContext("2d");
     const output = canvas.captureStream(30);
     // Route the clip's sound into the recording only, not the speakers.
-    await audioContext.resume();
-    const sound = audioContext.createMediaStreamDestination();
-    audioContext.createMediaElementSource(video).connect(sound);
+    await Promise.race([cancelled, audioContext.resume()]);
+    sound = audioContext.createMediaStreamDestination();
+    source = audioContext.createMediaElementSource(video);
+    source.connect(sound);
     sound.stream.getAudioTracks().forEach((track) => output.addTrack(track));
 
     const parts = [];
@@ -279,7 +294,7 @@ async function cropClip(blob, aspect, onProgress, signal) {
     rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
     const stopped = new Promise((resolve) => (rec.onstop = resolve));
 
-    const total = Number.isFinite(video.duration) ? video.duration : clipSeconds;
+    const total = Number.isFinite(video.duration) ? video.duration : Math.max(clipSeconds, 0.001);
     let frame;
     const paint = () => {
       drawCover(c, video, w, h);
@@ -300,16 +315,23 @@ async function cropClip(blob, aspect, onProgress, signal) {
 
     drawCover(c, video, w, h);
     rec.start(1000);
+    // Already in the background: hold until the tab is back.
+    if (document.hidden) rec.pause();
     document.addEventListener("visibilitychange", onVisibility);
     try {
       const ended = new Promise((resolve, reject) => {
         video.onended = resolve;
         video.onerror = () => reject(new Error("couldn't play the recording"));
-        signal.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")));
       });
-      if (!document.hidden) await video.play();
+      // A switch to the background interrupts play() with an AbortError;
+      // onVisibility plays it again when the tab is back.
+      if (!document.hidden) {
+        await video.play().catch((err) => {
+          if (err.name !== "AbortError") throw err;
+        });
+      }
       paint();
-      await ended;
+      await Promise.race([cancelled, ended]);
     } finally {
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -320,6 +342,8 @@ async function cropClip(blob, aspect, onProgress, signal) {
     }
     return new Blob(parts, { type: "video/mp4" });
   } finally {
+    source?.disconnect();
+    sound?.disconnect();
     URL.revokeObjectURL(video.src);
   }
 }
@@ -331,6 +355,10 @@ function setExporting(on) {
 
 async function useClip() {
   if (!clip || exporting) return;
+  if (prepared?.aspect === settings.aspect) {
+    send({ type: "clip", file: prepared.file });
+    return;
+  }
   const job = (exporting = new AbortController());
   setExporting(true);
   let file;
@@ -342,9 +370,10 @@ async function useClip() {
     );
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
     file = new File([cropped], `selfie-${stamp}.mp4`, { type: "video/mp4" });
+    prepared = { aspect: settings.aspect, file };
     setStatus("");
   } catch (err) {
-    if (err.name !== "AbortError") setStatus(`Couldn't prepare the video: ${err.message}`, { error: true });
+    if (!job.signal.aborted) setStatus(`Couldn't prepare the video: ${err.message}`, { error: true });
   } finally {
     exporting = null;
     setExporting(false);
