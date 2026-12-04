@@ -25,7 +25,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   stage: document.querySelector(".stage"), source: $("source"), preview: $("preview"), playback: $("playback"), timer: $("timer"),
   aspects: [...document.querySelectorAll("[data-aspect]")], camera: $("camera"), mic: $("mic"),
-  level: $("level"), record: $("record"), stop: $("stop"), retake: $("retake"),
+  level: $("level"), record: $("record"), stop: $("stop"), restart: $("restart"), retake: $("retake"),
   use: $("use"), close: $("close"), status: $("status"),
 };
 const ctx = el.preview.getContext("2d");
@@ -198,14 +198,15 @@ function startRecording() {
   chunks = [];
   recorder = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const started = Date.now();
   recorder.onstop = () => {
+    clipSeconds = (Date.now() - started) / 1000;
     send({ type: "state", recording: false });
     showClip();
   };
   recorder.start(1000);
   send({ type: "state", recording: true });
 
-  const started = Date.now();
   clipSeconds = 0;
   el.timer.hidden = false;
   el.timer.textContent = "0:00";
@@ -216,11 +217,11 @@ function startRecording() {
   // A one-off timeout, which Chrome throttles far less than a repeating
   // interval in a background tab. Stops just short so X never sees > 140 s.
   limit = setTimeout(stopRecording, MAX_SECONDS * 1000 - 500);
-  recorder.addEventListener("stop", () => (clipSeconds = (Date.now() - started) / 1000));
 
   setDevicePickersDisabled(true);
   el.record.hidden = true;
   el.stop.hidden = false;
+  el.restart.hidden = false;
   setStatus("");
 }
 
@@ -230,10 +231,20 @@ function stopRecording() {
   if (recorder && recorder.state !== "inactive") recorder.stop();
 }
 
+// Throws the take away and starts a new one at once. A second MediaRecorder
+// on the same tracks is fine, so there's no gap waiting for the old one.
+function restartRecording() {
+  if (!recorder || recorder.state === "inactive") return;
+  recorder.ondataavailable = recorder.onstop = null;
+  stopRecording();
+  startRecording();
+}
+
 function showClip() {
   clip = new Blob(chunks, { type: "video/mp4" });
   el.timer.hidden = true;
   el.stop.hidden = true;
+  el.restart.hidden = true;
   el.preview.hidden = true;
   el.playback.hidden = false;
   el.playback.src = URL.createObjectURL(clip);
@@ -410,6 +421,7 @@ el.mic.onchange = () => {
 };
 el.record.onclick = startRecording;
 el.stop.onclick = stopRecording;
+el.restart.onclick = restartRecording;
 el.retake.onclick = retake;
 el.use.onclick = useClip;
 el.close.onclick = close;
