@@ -2,9 +2,11 @@
 // When the user picks a clip, the File is posted to the X page, which closes
 // the popup and puts the clip in the composer.
 //
-// The camera is drawn onto a canvas cropped to the chosen aspect ratio, and
-// the canvas (plus the mic) is what gets recorded. Webcams are landscape, so
-// square and vertical are center crops.
+// The full camera frame (plus the mic) is recorded uncropped, so the aspect
+// ratio can still be changed after recording. The preview shows the chosen
+// crop. Add to post re-encodes the clip at that crop, unless the camera frame
+// is already that shape. Webcams are landscape, so square and vertical are
+// center crops.
 
 const PARENT_ORIGIN = "https://x.com";
 // X accepts MP4 (H.264 + AAC), up to 140 seconds for most accounts.
@@ -16,14 +18,15 @@ const MIME_CANDIDATES = [
 ];
 // Output size for each aspect ratio. Vertical and square are cropped from a
 // 1080p camera, so they stay sharp at these sizes.
+// (A 16:9 camera with 16:9 chosen is sent as recorded, at the camera's size.)
 const SIZES = { landscape: [1280, 720], square: [1080, 1080], vertical: [720, 1280] };
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  source: $("source"), preview: $("preview"), playback: $("playback"), timer: $("timer"),
+  stage: document.querySelector(".stage"), source: $("source"), preview: $("preview"), playback: $("playback"), timer: $("timer"),
   aspects: [...document.querySelectorAll("[data-aspect]")], camera: $("camera"), mic: $("mic"),
   level: $("level"), record: $("record"), stop: $("stop"), retake: $("retake"),
-  use: $("use"), resume: $("resume"), close: $("close"), status: $("status"),
+  use: $("use"), close: $("close"), status: $("status"),
 };
 const ctx = el.preview.getContext("2d");
 
@@ -33,7 +36,13 @@ if (theme) document.documentElement.dataset.theme = theme;
 // Remembered between recordings.
 const settings = { aspect: "landscape", cameraId: "", micId: "" };
 
-let stream, recorder, chunks = [], clip, tick, audioContext, meterSource;
+let stream, recorder, chunks = [], clip, tick, limit, audioContext, meterSource, mimeType;
+// The last clip prepared by Add to post, so a second click doesn't crop again.
+let prepared = null;
+// Seconds recorded, for export progress if the clip doesn't report a duration.
+let clipSeconds = 0;
+// An AbortController while Add to post is preparing the clip.
+let exporting = null;
 // Bumped on every device switch, so a slow getUserMedia that a newer switch
 // overtook can be discarded instead of leaving its camera running.
 let deviceRequest = 0;
@@ -45,7 +54,7 @@ function setStatus(msg, { error = false } = {}) {
   el.status.textContent = msg;
 }
 
-const recording = () => recorder?.state === "recording";
+const busy = () => (recorder && recorder.state !== "inactive") || exporting;
 
 // --- Camera and microphone ---
 
@@ -143,49 +152,53 @@ addEventListener("pointerdown", () => audioContext?.resume());
 
 // --- Preview, cropped to the aspect ratio ---
 
+// Draws video v onto a w×h context as a center crop.
+function drawCover(c, v, w, h) {
+  if (!v.videoWidth) return;
+  const scale = Math.max(w / v.videoWidth, h / v.videoHeight);
+  const sw = w / scale, sh = h / scale;
+  c.drawImage(v, (v.videoWidth - sw) / 2, (v.videoHeight - sh) / 2, sw, sh, 0, 0, w, h);
+}
+
 function draw() {
   const [w, h] = SIZES[settings.aspect];
   if (el.preview.width !== w || el.preview.height !== h) {
     el.preview.width = w;
     el.preview.height = h;
   }
-  const v = el.source;
-  if (v.videoWidth) {
-    const scale = Math.max(w / v.videoWidth, h / v.videoHeight);
-    const sw = w / scale, sh = h / scale;
-    ctx.drawImage(v, (v.videoWidth - sw) / 2, (v.videoHeight - sh) / 2, sw, sh, 0, 0, w, h);
-  }
+  drawCover(ctx, el.source, w, h);
   requestAnimationFrame(draw);
 }
 
+// Can be changed at any time, even after recording: the playback is cropped
+// to match with CSS, and Add to post crops the clip for real.
 function setAspect(aspect) {
   if (!SIZES[aspect]) aspect = "landscape";
   settings.aspect = aspect;
   for (const button of el.aspects) button.setAttribute("aria-pressed", button.dataset.aspect === aspect);
+  const [w, h] = SIZES[aspect];
+  el.stage.style.setProperty("--ratio", w / h);
   saveSettings();
 }
 
 // --- Recording ---
 
-function setPickersDisabled(disabled) {
-  for (const control of [...el.aspects, el.camera, el.mic]) control.disabled = disabled;
+function setDevicePickersDisabled(disabled) {
+  for (const control of [el.camera, el.mic]) control.disabled = disabled;
 }
 
 function startRecording() {
-  const mimeType = MIME_CANDIDATES.find((t) => MediaRecorder.isTypeSupported(t));
+  mimeType = MIME_CANDIDATES.find((t) => MediaRecorder.isTypeSupported(t));
   if (!mimeType) {
     setStatus("This browser can't record MP4. Update Chrome (126+).", { error: true });
     return;
   }
-  const output = el.preview.captureStream(30);
-  stream.getAudioTracks().forEach((track) => output.addTrack(track));
-
+  // The camera itself, uncropped. A higher bitrate than the final clip, since
+  // a crop re-encodes it.
   chunks = [];
-  recorder = new MediaRecorder(output, { mimeType, videoBitsPerSecond: 5_000_000 });
+  recorder = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = () => {
-    // Stop the canvas track; the mic track belongs to the live stream.
-    output.getVideoTracks().forEach((track) => track.stop());
     send({ type: "state", recording: false });
     showClip();
   };
@@ -193,19 +206,19 @@ function startRecording() {
   send({ type: "state", recording: true });
 
   const started = Date.now();
+  clipSeconds = 0;
   el.timer.hidden = false;
   el.timer.textContent = "0:00";
-  let pausedMs = 0, pausedAt = 0;
-  recorder.onpause = () => (pausedAt = Date.now());
-  recorder.onresume = () => (pausedMs += Date.now() - pausedAt);
   tick = setInterval(() => {
-    if (recorder.state === "paused") return;
-    const s = Math.floor((Date.now() - started - pausedMs) / 1000);
+    const s = Math.floor((Date.now() - started) / 1000);
     el.timer.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    if (s >= MAX_SECONDS) stopRecording();
   }, 250);
+  // A one-off timeout, which Chrome throttles far less than a repeating
+  // interval in a background tab. Stops just short so X never sees > 140 s.
+  limit = setTimeout(stopRecording, MAX_SECONDS * 1000 - 500);
+  recorder.addEventListener("stop", () => (clipSeconds = (Date.now() - started) / 1000));
 
-  setPickersDisabled(true);
+  setDevicePickersDisabled(true);
   el.record.hidden = true;
   el.stop.hidden = false;
   setStatus("");
@@ -213,31 +226,14 @@ function startRecording() {
 
 function stopRecording() {
   clearInterval(tick);
+  clearTimeout(limit);
   if (recorder && recorder.state !== "inactive") recorder.stop();
-}
-
-// The preview canvas is drawn on animation frames, which stop while the X tab
-// is in the background. Pause the recording then, rather than record a frozen
-// picture with live sound.
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden && recording()) {
-    recorder.pause();
-    setStatus("Paused while the tab was in the background. Click Resume to keep going.");
-    el.resume.hidden = false;
-  }
-});
-function resumeRecording() {
-  if (recorder?.state !== "paused") return;
-  recorder.resume();
-  el.resume.hidden = true;
-  setStatus("");
 }
 
 function showClip() {
   clip = new Blob(chunks, { type: "video/mp4" });
   el.timer.hidden = true;
   el.stop.hidden = true;
-  el.resume.hidden = true;
   el.preview.hidden = true;
   el.playback.hidden = false;
   el.playback.src = URL.createObjectURL(clip);
@@ -248,23 +244,145 @@ function showClip() {
 function retake() {
   URL.revokeObjectURL(el.playback.src);
   clip = null;
+  prepared = null;
   el.playback.hidden = true;
   el.playback.removeAttribute("src");
   el.preview.hidden = false;
   el.retake.hidden = true;
   el.use.hidden = true;
   el.record.hidden = false;
-  setPickersDisabled(false);
+  setDevicePickersDisabled(false);
   setStatus("");
 }
 
-function useClip() {
-  if (!clip) return;
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
-  send({ type: "clip", file: new File([clip], `selfie-${stamp}.mp4`, { type: "video/mp4" }) });
+// --- Cropping the clip to the chosen aspect ratio ---
+
+// Plays the clip through a canvas cropped to the aspect ratio and records
+// that, with the clip's own sound. Takes as long as the clip. Returns the clip
+// unchanged if it is already that shape.
+async function cropClip(blob, aspect, onProgress, signal) {
+  const [w, h] = SIZES[aspect];
+  // Rejects on Close, at any point below.
+  const cancelled = new Promise((_, reject) => {
+    const cancel = () => reject(new DOMException("Cancelled", "AbortError"));
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  cancelled.catch(() => {});
+  const video = document.createElement("video");
+  video.src = URL.createObjectURL(blob);
+  let source, sound;
+  try {
+    await Promise.race([cancelled, new Promise((resolve, reject) => {
+      video.onloadeddata = resolve;
+      video.onerror = () => reject(new Error("couldn't read the recording"));
+    })]);
+    if (Math.abs(video.videoWidth / video.videoHeight - w / h) < 0.01) return blob;
+
+    const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h });
+    const c = canvas.getContext("2d");
+    const output = canvas.captureStream(30);
+    // Route the clip's sound into the recording only, not the speakers.
+    await Promise.race([cancelled, audioContext.resume()]);
+    sound = audioContext.createMediaStreamDestination();
+    source = audioContext.createMediaElementSource(video);
+    source.connect(sound);
+    sound.stream.getAudioTracks().forEach((track) => output.addTrack(track));
+
+    const parts = [];
+    const rec = new MediaRecorder(output, { mimeType, videoBitsPerSecond: 5_000_000 });
+    rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    const stopped = new Promise((resolve) => (rec.onstop = resolve));
+
+    const total = Number.isFinite(video.duration) ? video.duration : Math.max(clipSeconds, 0.001);
+    let frame;
+    const paint = () => {
+      drawCover(c, video, w, h);
+      onProgress(Math.min(1, video.currentTime / total));
+      frame = requestAnimationFrame(paint);
+    };
+    // Animation frames stop while the X tab is in the background, so pause
+    // rather than record a frozen picture, and carry on when it's back.
+    const onVisibility = () => {
+      if (document.hidden) {
+        video.pause();
+        if (rec.state === "recording") rec.pause();
+      } else {
+        if (rec.state === "paused") rec.resume();
+        video.play().catch(() => {});
+      }
+    };
+
+    drawCover(c, video, w, h);
+    rec.start(1000);
+    // Already in the background: hold until the tab is back.
+    if (document.hidden) rec.pause();
+    document.addEventListener("visibilitychange", onVisibility);
+    try {
+      const ended = new Promise((resolve, reject) => {
+        video.onended = resolve;
+        video.onerror = () => reject(new Error("couldn't play the recording"));
+      });
+      // A switch to the background interrupts play() with an AbortError;
+      // onVisibility plays it again when the tab is back.
+      if (!document.hidden) {
+        await video.play().catch((err) => {
+          if (err.name !== "AbortError") throw err;
+        });
+      }
+      paint();
+      await Promise.race([cancelled, ended]);
+    } finally {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVisibility);
+      video.pause();
+      rec.stop();
+      await stopped;
+      output.getTracks().forEach((track) => track.stop());
+    }
+    return new Blob(parts, { type: "video/mp4" });
+  } finally {
+    source?.disconnect();
+    sound?.disconnect();
+    URL.revokeObjectURL(video.src);
+  }
+}
+
+function setExporting(on) {
+  for (const control of [...el.aspects, el.retake, el.use]) control.disabled = on;
+  send({ type: "state", recording: on });
+}
+
+async function useClip() {
+  if (!clip || exporting) return;
+  if (prepared?.aspect === settings.aspect) {
+    send({ type: "clip", file: prepared.file });
+    return;
+  }
+  const job = (exporting = new AbortController());
+  setExporting(true);
+  let file;
+  try {
+    const cropped = await cropClip(
+      clip, settings.aspect,
+      (p) => setStatus(`Cropping to ${el.aspects.find((b) => b.dataset.aspect === settings.aspect).textContent.trim()}… ${Math.round(p * 100)}%`),
+      job.signal,
+    );
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+    file = new File([cropped], `selfie-${stamp}.mp4`, { type: "video/mp4" });
+    prepared = { aspect: settings.aspect, file };
+    setStatus("");
+  } catch (err) {
+    if (!job.signal.aborted) setStatus(`Couldn't prepare the video: ${err.message}`, { error: true });
+  } finally {
+    exporting = null;
+    setExporting(false);
+  }
+  if (file) send({ type: "clip", file });
 }
 
 function close() {
+  exporting?.abort();
   stopRecording();
   send({ type: "close" });
 }
@@ -292,14 +410,14 @@ el.mic.onchange = () => {
 };
 el.record.onclick = startRecording;
 el.stop.onclick = stopRecording;
-el.resume.onclick = resumeRecording;
 el.retake.onclick = retake;
 el.use.onclick = useClip;
 el.close.onclick = close;
-// Escape closes, except mid-recording or when it is closing a dropdown.
+// Escape closes, except mid-recording, while preparing the clip, or when it
+// is closing a dropdown.
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented || e.target.tagName === "SELECT") return;
-  if (recorder && recorder.state !== "inactive") return;
+  if (busy()) return;
   close();
 });
 navigator.mediaDevices.addEventListener("devicechange", () => {

@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Change the aspect ratio after recording. The full camera frame is recorded, playback shows the chosen crop, and **Add to post** crops the clip to it.
+
+### Changed
+
+- Recording no longer pauses when you switch away from the tab, so the **Resume** button is gone. Cropping on **Add to post** pauses in the background and carries on by itself.
+- A 16:9 camera recorded at 16:9 is sent at the camera's own size (usually 1920×1080) instead of 1280×720.
+
 ## [0.1.0] - 2026-12-04
 
 First public release.
