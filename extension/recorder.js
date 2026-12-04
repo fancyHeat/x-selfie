@@ -25,7 +25,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   stage: document.querySelector(".stage"), source: $("source"), preview: $("preview"), playback: $("playback"), timer: $("timer"),
   aspects: [...document.querySelectorAll("[data-aspect]")], camera: $("camera"), mic: $("mic"),
-  level: $("level"), record: $("record"), stop: $("stop"), retake: $("retake"),
+  level: $("level"), record: $("record"), stop: $("stop"), restart: $("restart"), retake: $("retake"),
   use: $("use"), close: $("close"), status: $("status"),
 };
 const ctx = el.preview.getContext("2d");
@@ -194,18 +194,31 @@ function startRecording() {
     return;
   }
   // The camera itself, uncropped. A higher bitrate than the final clip, since
-  // a crop re-encodes it.
-  chunks = [];
-  recorder = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  recorder.onstop = () => {
-    send({ type: "state", recording: false });
-    showClip();
-  };
-  recorder.start(1000);
+  // a crop re-encodes it. Nothing is changed until it has started, so a
+  // failure leaves any take already in progress running.
+  const parts = [];
+  const started = Date.now();
+  let next;
+  try {
+    next = new MediaRecorder(new MediaStream(stream.getTracks()), { mimeType, videoBitsPerSecond: 8_000_000 });
+    next.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    next.onerror = (e) => setStatus(`Recording failed: ${e.error?.message ?? "unknown error"}`, { error: true });
+    next.onstop = () => {
+      clipSeconds = (Date.now() - started) / 1000;
+      send({ type: "state", recording: false });
+      showClip();
+    };
+    next.start(1000);
+  } catch (err) {
+    setStatus(`Couldn't start recording: ${err.message}`, { error: true });
+    return false;
+  }
+  chunks = parts;
+  recorder = next;
   send({ type: "state", recording: true });
 
-  const started = Date.now();
+  clearInterval(tick);
+  clearTimeout(limit);
   clipSeconds = 0;
   el.timer.hidden = false;
   el.timer.textContent = "0:00";
@@ -216,12 +229,13 @@ function startRecording() {
   // A one-off timeout, which Chrome throttles far less than a repeating
   // interval in a background tab. Stops just short so X never sees > 140 s.
   limit = setTimeout(stopRecording, MAX_SECONDS * 1000 - 500);
-  recorder.addEventListener("stop", () => (clipSeconds = (Date.now() - started) / 1000));
 
   setDevicePickersDisabled(true);
   el.record.hidden = true;
   el.stop.hidden = false;
+  el.restart.hidden = false;
   setStatus("");
+  return true;
 }
 
 function stopRecording() {
@@ -230,10 +244,22 @@ function stopRecording() {
   if (recorder && recorder.state !== "inactive") recorder.stop();
 }
 
+// Throws the take away and starts a new one at once. The new recorder starts
+// before the old one stops, so there's no gap, and if it can't start the old
+// take keeps going.
+function restartRecording() {
+  const old = recorder;
+  if (!old || old.state === "inactive") return;
+  if (!startRecording()) return;
+  old.ondataavailable = old.onstop = old.onerror = null;
+  old.stop();
+}
+
 function showClip() {
   clip = new Blob(chunks, { type: "video/mp4" });
   el.timer.hidden = true;
   el.stop.hidden = true;
+  el.restart.hidden = true;
   el.preview.hidden = true;
   el.playback.hidden = false;
   el.playback.src = URL.createObjectURL(clip);
@@ -410,6 +436,7 @@ el.mic.onchange = () => {
 };
 el.record.onclick = startRecording;
 el.stop.onclick = stopRecording;
+el.restart.onclick = restartRecording;
 el.retake.onclick = retake;
 el.use.onclick = useClip;
 el.close.onclick = close;

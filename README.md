@@ -25,6 +25,7 @@ X Selfie adds a camera button to every post composer on [x.com](https://x.com). 
 - **Records in place:** the recorder opens over the X page, with X blurred behind it.
 - **Three aspect ratios:** landscape 16:9, square 1:1 or vertical 9:16. You can change it after recording too.
 - **Pick your camera and microphone,** with a live level meter so you can check your mic is working.
+- **Restart mid-take:** fluffed the start? Click **Restart** while recording to start over without stopping first.
 - **Retake as often as you like.** Nothing leaves your browser until you click **Add to post**.
 - **Uses your normal X login.** The video goes in through X's own upload, exactly as if you'd picked a file. No developer account or API access needed.
 - **Private by design:** no analytics, no tracking, no server. See [PRIVACY.md](PRIVACY.md).
@@ -48,7 +49,7 @@ It works in Chrome 126 or newer, and in other Chromium browsers that support rec
 1. On [x.com](https://x.com), click the **camera** at the start of a post composer's toolbar. You can also click the X Selfie icon in Chrome's toolbar.
 2. Allow camera and microphone access the first time Chrome asks.
 3. Pick an aspect ratio, camera and microphone, then click **Record**.
-4. Click **Stop** and watch it back. You can still switch the aspect ratio. Then click **Retake** or **Add to post**.
+4. Fluffed it? Click **Restart** to throw the take away and start again. Otherwise click **Stop** and watch it back. You can still switch the aspect ratio. Then click **Retake** or **Add to post**.
 5. Write your caption and click **Post** as usual.
 
 Press **Escape** or **×** to close the recorder without adding anything. Escape does nothing while you're recording.
